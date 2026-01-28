@@ -6,7 +6,7 @@
 
 import * as jspb from "google-protobuf";
 
-export class PtxFile extends jspb.Message { 
+export class PtxFile extends jspb.Message {
     getTrustMethod(): TrustMethod;
     setTrustMethod(value: TrustMethod): PtxFile;
 
@@ -37,8 +37,8 @@ export class PtxFile extends jspb.Message {
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): PtxFile.AsObject;
     static toObject(includeInstance: boolean, msg: PtxFile): PtxFile.AsObject;
-    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
-    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static extensions: { [key: number]: jspb.ExtensionFieldInfo<jspb.Message> };
+    static extensionsBinary: { [key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message> };
     static serializeBinaryToWriter(message: PtxFile, writer: jspb.BinaryWriter): void;
     static deserializeBinary(bytes: Uint8Array): PtxFile;
     static deserializeBinaryFromReader(message: PtxFile, reader: jspb.BinaryReader): PtxFile;
@@ -62,7 +62,7 @@ export namespace PtxFile {
 
 }
 
-export class ZkProof extends jspb.Message { 
+export class ZkProof extends jspb.Message {
     getProofSystem(): ProofSystem;
     setProofSystem(value: ProofSystem): ZkProof;
     getVerificationKeyId(): string;
@@ -75,8 +75,8 @@ export class ZkProof extends jspb.Message {
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): ZkProof.AsObject;
     static toObject(includeInstance: boolean, msg: ZkProof): ZkProof.AsObject;
-    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
-    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static extensions: { [key: number]: jspb.ExtensionFieldInfo<jspb.Message> };
+    static extensionsBinary: { [key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message> };
     static serializeBinaryToWriter(message: ZkProof, writer: jspb.BinaryWriter): void;
     static deserializeBinary(bytes: Uint8Array): ZkProof;
     static deserializeBinaryFromReader(message: ZkProof, reader: jspb.BinaryReader): ZkProof;
@@ -90,7 +90,7 @@ export namespace ZkProof {
     }
 }
 
-export class IssuerSignature extends jspb.Message { 
+export class IssuerSignature extends jspb.Message {
     getSignatureAlgorithm(): string;
     setSignatureAlgorithm(value: string): IssuerSignature;
     getSignature(): Uint8Array | string;
@@ -107,8 +107,8 @@ export class IssuerSignature extends jspb.Message {
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): IssuerSignature.AsObject;
     static toObject(includeInstance: boolean, msg: IssuerSignature): IssuerSignature.AsObject;
-    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
-    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static extensions: { [key: number]: jspb.ExtensionFieldInfo<jspb.Message> };
+    static extensionsBinary: { [key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message> };
     static serializeBinaryToWriter(message: IssuerSignature, writer: jspb.BinaryWriter): void;
     static deserializeBinary(bytes: Uint8Array): IssuerSignature;
     static deserializeBinaryFromReader(message: IssuerSignature, reader: jspb.BinaryReader): IssuerSignature;
@@ -122,15 +122,15 @@ export namespace IssuerSignature {
     }
 }
 
-export class DohAnchor extends jspb.Message { 
+export class DohAnchor extends jspb.Message {
     getDomainName(): string;
     setDomainName(value: string): DohAnchor;
 
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): DohAnchor.AsObject;
     static toObject(includeInstance: boolean, msg: DohAnchor): DohAnchor.AsObject;
-    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
-    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static extensions: { [key: number]: jspb.ExtensionFieldInfo<jspb.Message> };
+    static extensionsBinary: { [key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message> };
     static serializeBinaryToWriter(message: DohAnchor, writer: jspb.BinaryWriter): void;
     static deserializeBinary(bytes: Uint8Array): DohAnchor;
     static deserializeBinaryFromReader(message: DohAnchor, reader: jspb.BinaryReader): DohAnchor;
@@ -142,15 +142,15 @@ export namespace DohAnchor {
     }
 }
 
-export class GistAnchor extends jspb.Message { 
+export class GistAnchor extends jspb.Message {
     getGistUrl(): string;
     setGistUrl(value: string): GistAnchor;
 
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): GistAnchor.AsObject;
     static toObject(includeInstance: boolean, msg: GistAnchor): GistAnchor.AsObject;
-    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
-    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static extensions: { [key: number]: jspb.ExtensionFieldInfo<jspb.Message> };
+    static extensionsBinary: { [key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message> };
     static serializeBinaryToWriter(message: GistAnchor, writer: jspb.BinaryWriter): void;
     static deserializeBinary(bytes: Uint8Array): GistAnchor;
     static deserializeBinaryFromReader(message: GistAnchor, reader: jspb.BinaryReader): GistAnchor;
