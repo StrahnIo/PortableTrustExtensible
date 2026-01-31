@@ -1,3 +1,2 @@
-export * from './ptx_pb';
-
+export * from './ptx_pb.js';
 export * from './utils';
