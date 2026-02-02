@@ -13,13 +13,13 @@
 
 var jspb = require('google-protobuf');
 var goog = jspb;
-var global =
-    (typeof globalThis !== 'undefined' && globalThis) ||
-    (typeof window !== 'undefined' && window) ||
-    (typeof global !== 'undefined' && global) ||
-    (typeof self !== 'undefined' && self) ||
-    (function () { return this; }).call(null) ||
-    Function('return this')();
+var global = (function() {
+  if (this) { return this; }
+  if (typeof window !== 'undefined') { return window; }
+  if (typeof global !== 'undefined') { return global; }
+  if (typeof self !== 'undefined') { return self; }
+  return Function('return this')();
+}.call(null));
 
 goog.exportSymbol('proto.ptx.v1.DohAnchor', null, global);
 goog.exportSymbol('proto.ptx.v1.GistAnchor', null, global);
@@ -192,12 +192,12 @@ proto.ptx.v1.PtxFile.prototype.toObject = function(opt_includeInstance) {
  */
 proto.ptx.v1.PtxFile.toObject = function(includeInstance, msg) {
   var f, obj = {
-trustMethod: jspb.Message.getFieldWithDefault(msg, 1, 0),
-proof: (f = msg.getProof()) && proto.ptx.v1.ZkProof.toObject(includeInstance, f),
-signedMetadata: jspb.Message.getFieldWithDefault(msg, 3, ""),
-dohDetails: (f = msg.getDohDetails()) && proto.ptx.v1.DohAnchor.toObject(includeInstance, f),
-gistDetails: (f = msg.getGistDetails()) && proto.ptx.v1.GistAnchor.toObject(includeInstance, f),
-issuerSignature: (f = msg.getIssuerSignature()) && proto.ptx.v1.IssuerSignature.toObject(includeInstance, f)
+    trustMethod: jspb.Message.getFieldWithDefault(msg, 1, 0),
+    proof: (f = msg.getProof()) && proto.ptx.v1.ZkProof.toObject(includeInstance, f),
+    signedMetadata: jspb.Message.getFieldWithDefault(msg, 3, ""),
+    dohDetails: (f = msg.getDohDetails()) && proto.ptx.v1.DohAnchor.toObject(includeInstance, f),
+    gistDetails: (f = msg.getGistDetails()) && proto.ptx.v1.GistAnchor.toObject(includeInstance, f),
+    issuerSignature: (f = msg.getIssuerSignature()) && proto.ptx.v1.IssuerSignature.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -556,9 +556,9 @@ proto.ptx.v1.ZkProof.prototype.toObject = function(opt_includeInstance) {
  */
 proto.ptx.v1.ZkProof.toObject = function(includeInstance, msg) {
   var f, obj = {
-proofSystem: jspb.Message.getFieldWithDefault(msg, 1, 0),
-verificationKeyId: jspb.Message.getFieldWithDefault(msg, 2, ""),
-proofData: msg.getProofData_asB64()
+    proofSystem: jspb.Message.getFieldWithDefault(msg, 1, 0),
+    verificationKeyId: jspb.Message.getFieldWithDefault(msg, 2, ""),
+    proofData: msg.getProofData_asB64()
   };
 
   if (includeInstance) {
@@ -777,9 +777,9 @@ proto.ptx.v1.IssuerSignature.prototype.toObject = function(opt_includeInstance) 
  */
 proto.ptx.v1.IssuerSignature.toObject = function(includeInstance, msg) {
   var f, obj = {
-signatureAlgorithm: jspb.Message.getFieldWithDefault(msg, 1, ""),
-signature: msg.getSignature_asB64(),
-certificateChainList: msg.getCertificateChainList_asB64()
+    signatureAlgorithm: jspb.Message.getFieldWithDefault(msg, 1, ""),
+    signature: msg.getSignature_asB64(),
+    certificateChainList: msg.getCertificateChainList_asB64()
   };
 
   if (includeInstance) {
@@ -1034,7 +1034,7 @@ proto.ptx.v1.DohAnchor.prototype.toObject = function(opt_includeInstance) {
  */
 proto.ptx.v1.DohAnchor.toObject = function(includeInstance, msg) {
   var f, obj = {
-domainName: jspb.Message.getFieldWithDefault(msg, 1, "")
+    domainName: jspb.Message.getFieldWithDefault(msg, 1, "")
   };
 
   if (includeInstance) {
@@ -1164,7 +1164,7 @@ proto.ptx.v1.GistAnchor.prototype.toObject = function(opt_includeInstance) {
  */
 proto.ptx.v1.GistAnchor.toObject = function(includeInstance, msg) {
   var f, obj = {
-gistUrl: jspb.Message.getFieldWithDefault(msg, 1, "")
+    gistUrl: jspb.Message.getFieldWithDefault(msg, 1, "")
   };
 
   if (includeInstance) {
