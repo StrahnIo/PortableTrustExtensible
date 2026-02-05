@@ -134,6 +134,7 @@ async function main() {
 
         const proof = ptx.getProof();
         const proofData = proof.getProofData();
+        logger.success("Proof structure is valid. Extraction successful. Beginning validation...")
         let proofObj;
         try {
             const dec = new TextDecoder().decode(proofData);
@@ -149,80 +150,11 @@ async function main() {
             process.exit(1);
         }
 
-        // 3. Verify Proof Math (Moved up)
-        logger.section("3. ZK-SNARK Verification");
-        logger.info("Verifying Mathematical Proof...");
-
-        const system = proof.getProofSystem();
-        logger.detail("Proof System", system === ProofSystem.GROTH16 ? "GROTH16" : "PLONK");
-
+        // 4. Anchor Verification (DNS)
+        logger.section("3. Anchor Verification (DNS)");
+        logger.info("Checking DNS Records...");
         const anchor = ptx.getDohDetails();
         let domain = anchor ? anchor.getDomainName() : "";
-
-        if (system === ProofSystem.GROTH16) {
-            const domainHashHex = await getSha256(domain || "stygian.io");
-            const expectedFqdn = BigInt('0x' + domainHashHex) % SNARK_FIELD_SIZE;
-
-            const metaHashHex = await getSha256(signedMetadataStr);
-            const [expMetaP1, expMetaP2] = splitHashToFieldElements(metaHashHex);
-
-            const expectedMethod = 1n; // DOH
-
-            const verifySignal = (index, name, expected) => {
-                const actual = BigInt(publicSignals[index]);
-                if (actual !== expected) {
-                    logger.error(`Semantic Check Failed: ${name}`);
-                    logger.detail("Expected", expected.toString());
-                    logger.detail("Actual  ", actual.toString());
-                    return false;
-                }
-                return true;
-            };
-
-            let semValid = true;
-            if (!verifySignal(2, "FQDN Hash", expectedFqdn)) semValid = false;
-            logger.detail("FQDN Hash Match", `${colors.green}PASS${colors.reset}`);
-
-            if (!verifySignal(3, "Metadata Part 1", expMetaP1)) semValid = false;
-            logger.detail("Meta Hash P1 Match", `${colors.green}PASS${colors.reset}`);
-
-            if (!verifySignal(4, "Metadata Part 2", expMetaP2)) semValid = false;
-            logger.detail("Meta Hash P2 Match", `${colors.green}PASS${colors.reset}`);
-
-            if (!verifySignal(5, "Trust Method", expectedMethod)) semValid = false;
-            logger.detail("Trust Method Match", `${colors.green}PASS${colors.reset}`);
-
-            if (!semValid) {
-                logger.error("Public Signals do not match the PTX Metadata/Domain.");
-                process.exit(1);
-            } else {
-                logger.success("Semantic Verification Passed.");
-            }
-
-            const vKeyPath = path.join(process.cwd(), 'verification_key.json');
-            if (!fs.existsSync(vKeyPath)) {
-                logger.error(`Verification Key not found at ${vKeyPath}`);
-                process.exit(1);
-            }
-            const vKey = JSON.parse(fs.readFileSync(vKeyPath, 'utf8'));
-
-            const { proof: rawProof } = proofObj;
-            const isValid = await snarkjs.groth16.verify(vKey, publicSignals, rawProof);
-
-            if (isValid) {
-                logger.success("ZK-SNARK Proof Verified Successfully.");
-            } else {
-                logger.error("ZK-SNARK Proof Verification FAILED (Invalid Proof).");
-                process.exit(1);
-            }
-
-        } else {
-            logger.info("Proof system not Groth16. Skipping verification.");
-        }
-
-        // 4. Anchor Verification (DNS)
-        logger.section("4. Anchor Verification (DNS)");
-        logger.info("Checking DNS Records...");
 
         if (!anchor) {
             logger.error("No DNS Anchor details found.");
@@ -267,11 +199,82 @@ async function main() {
                     logger.success("DNS Record Found! Metadata Hash anchored on-chain/DNS.");
                 } else {
                     logger.error(`DNS Record NOT found at ${fullQueryDomain}.`);
+                    logger.error(`[FATAL] Anchor match failed.`);
+                    process.exit(1);
                 }
 
             } catch (dnsErr) {
                 logger.error(`DNS Query failed: ${dnsErr.message}`);
             }
+        }
+
+        // 3. Verify Proof Math (Moved up)
+        logger.section("4. ZK-SNARK Verification");
+        logger.info("Verifying Mathematical Proof...");
+
+        const system = proof.getProofSystem();
+        logger.detail("Proof System", system === ProofSystem.GROTH16 ? "GROTH16" : "PLONK");
+
+        if (system === ProofSystem.GROTH16) {
+            const domainHashHex = await getSha256(domain || "stygian.io");
+            const expectedFqdn = BigInt('0x' + domainHashHex) % SNARK_FIELD_SIZE;
+
+            const metaHashHex = await getSha256(signedMetadataStr);
+            const [expMetaP1, expMetaP2] = splitHashToFieldElements(metaHashHex);
+
+            const expectedMethod = 1n; // DOH
+
+            const verifySignal = (index, name, expected, print = true) => {
+                const actual = BigInt(publicSignals[index]);
+                if (actual !== expected) {
+                    if (!print) return false;
+                    logger.error(`Semantic Check Failed: ${name}`);
+                    logger.detail("Expected", expected.toString());
+                    logger.detail("Actual  ", actual.toString());
+                    return false;
+                }
+                return true;
+            };
+
+            let semValid = true;
+            if (!verifySignal(2, "FQDN Hash", expectedFqdn)) semValid = false;
+            logger.detail("FQDN Hash Match", `${verifySignal(2, "FQDN Hash", expectedFqdn, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+
+            if (!verifySignal(3, "Metadata Part 1", expMetaP1)) semValid = false;
+            logger.detail("Meta Hash P1 Match", `${verifySignal(3, "Metadata Part 1", expMetaP1, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+
+            if (!verifySignal(4, "Metadata Part 2", expMetaP2)) semValid = false;
+            logger.detail("Meta Hash P2 Match", `${verifySignal(4, "Metadata Part 2", expMetaP2, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+
+            if (!verifySignal(5, "Trust Method", expectedMethod)) semValid = false;
+            logger.detail("Trust Method Match", `${verifySignal(5, "Trust Method", expectedMethod, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+
+            if (!semValid) {
+                logger.error("Public Signals do not match the PTX Metadata/Domain.");
+                process.exit(1);
+            } else {
+                logger.success("Semantic Verification Passed.");
+            }
+
+            const vKeyPath = path.join(process.cwd(), 'verification_key.json');
+            if (!fs.existsSync(vKeyPath)) {
+                logger.error(`Verification Key not found at ${vKeyPath}`);
+                process.exit(1);
+            }
+            const vKey = JSON.parse(fs.readFileSync(vKeyPath, 'utf8'));
+
+            const { proof: rawProof } = proofObj;
+            const isValid = await snarkjs.groth16.verify(vKey, publicSignals, rawProof);
+
+            if (isValid) {
+                logger.success("ZK-SNARK Proof Verified Successfully.");
+            } else {
+                logger.error("ZK-SNARK Proof Verification FAILED (Invalid Proof).");
+                process.exit(1);
+            }
+
+        } else {
+            logger.info("Proof system not Groth16. Skipping verification.");
         }
 
         // 5. Proof of Trust (Detailed Report)
