@@ -7,26 +7,44 @@
  *
  * @param metadata The SignedMetadataPayload object to parse.
  * @param printer A function that takes a single string and prints it.
+ * @param validationErrors Optional array of validation errors to display
+ * @param errorFields Optional set of field names that have errors (for red highlighting)
  */
 export function humanParseMetadata(
     metadata,
-    printer
+    printer,
+    validationErrors = [],
+    errorFields = new Set()
 ) {
     const startMsg = " BEGIN PROOF OF TRUST ";
     const startSide = Math.max(0, Math.floor((64 - startMsg.length) / 2));
     printer('\n' + "=".repeat(startSide) + startMsg + "=".repeat(64 - startSide - startMsg.length));
     printer('');
 
+    // Display validation errors if present (in red)
+    if (validationErrors.length > 0) {
+        printer('\x1b[31m[ VALIDATION ERRORS ]\x1b[0m');
+        validationErrors.forEach(error => {
+            printer(`\x1b[31m  ✖  ${error}\x1b[0m`);
+        });
+        printer('');
+    }
+
     // --- 1. Print the Purpose Section ---
     printer('[ PURPOSE ]');
     if (metadata.purpose) {
         const { scope, audience, nonce, creationTimestamp, expirationTimestamp } = metadata.purpose;
 
-        printer(`  ► Scope:      ${scope || '(not specified)'}`);
+        // Display scope in red if it has validation errors
+        const scopeColor = errorFields.has('scope') ? '\x1b[31m' : '';
+        const scopeReset = errorFields.has('scope') ? '\x1b[0m' : '';
+        printer(`  ► Scope:      ${scopeColor}${scope || '(not specified)'}${scopeReset}`);
 
-        // Handle audience being a string or an array of strings
+        // Handle audience being a string or an array of strings, display in red if errors
         const audienceText = Array.isArray(audience) ? audience.join(', ') : audience;
-        printer(`  ► Audience:   ${audienceText || '(not specified)'}`);
+        const audienceColor = errorFields.has('audience') ? '\x1b[31m' : '';
+        const audienceReset = errorFields.has('audience') ? '\x1b[0m' : '';
+        printer(`  ► Audience:   ${audienceColor}${audienceText || '(not specified)'}${audienceReset}`);
 
         // Convert timestamps to human-readable ISO strings
         printer(`  ► Created:    ${new Date(creationTimestamp * 1000).toISOString()}`);

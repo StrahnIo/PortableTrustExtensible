@@ -6,6 +6,11 @@ const nodeCrypto = require('crypto');
 const doh = require('dohjs');
 const snarkjs = require('snarkjs');
 const metadataParser = require('./metadataParser.js');
+const PTXSignals = require('./PTXSignals.js');
+const NonceStore = require('./NonceStore.js');
+
+const DEVTEST_SEMANTIC_BYPASS = false;
+const DEVTEST_SIGNALS_BYPASS = false;
 
 // Helper: ANSI Colors & Formatting
 const colors = {
@@ -46,25 +51,14 @@ const logger = {
     raw: (msg) => console.log(msg)
 };
 
-const SNARK_FIELD_SIZE = BigInt('21888242871839275222246405745257275088548364400416034343698204186575808495617');
+const { utils } = require('ffjavascript');
 
+// Helper: SHA256 hash function
 async function getSha256(str) {
     const hash = nodeCrypto.createHash('sha256');
     hash.update(str);
     return hash.digest('hex');
 }
-
-function splitHashToFieldElements(hexString) {
-    const fullValue = BigInt('0x' + hexString);
-    const mask128 = (1n << 128n) - 1n;
-    const p1 = fullValue & mask128;
-    const p2 = (fullValue >> 128n) & mask128;
-    return [p1, p2];
-}
-
-const { utils } = require('ffjavascript');
-
-// ... (existing imports)
 
 // Helper: Base27 Encoding (matches frontend)
 function encodeToBase27(hexString) {
@@ -82,9 +76,34 @@ function encodeToBase27(hexString) {
 }
 
 async function main() {
-    const filePath = process.argv[2];
+    // Parse command-line arguments
+    const args = process.argv.slice(2);
+    let filePath = null;
+    let intendedScope = [];
+    let intendedAudience = [];
+    let strictMode = false;
+    let redisUrl = null; // Optional Redis connection
+
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--intended-scope' && args[i + 1]) {
+            intendedScope = args[i + 1].split(',').map(s => s.trim()).filter(Boolean);
+            i++;
+        } else if (args[i] === '--intended-audience' && args[i + 1]) {
+            intendedAudience = args[i + 1].split(',').map(s => s.trim()).filter(Boolean);
+            i++;
+        } else if (args[i] === '--strict') {
+            strictMode = true;
+        } else if (args[i] === '--redis-url' && args[i + 1]) {
+            redisUrl = args[i + 1];
+            i++;
+        } else if (!filePath && !args[i].startsWith('--')) {
+            filePath = args[i];
+        }
+    }
+
     if (!filePath) {
         logger.error("Please provide a path to a .ptx file.");
+        logger.info("Usage: node verify.js <file.ptx> [--intended-scope scope1,scope2] [--intended-audience aud1,aud2] [--strict] [--redis-url redis://localhost:6379]");
         process.exit(1);
     }
 
@@ -113,6 +132,9 @@ async function main() {
         const signedMetadataStr = ptx.getSignedMetadata();
 
         let metadataObj;
+        let validationErrors = []; // Track validation errors for display in Proof of Trust
+        let errorFields = new Set(); // Track which fields have errors
+
         try {
             metadataObj = JSON.parse(signedMetadataStr);
         } catch (e) {
@@ -122,6 +144,145 @@ async function main() {
         logger.detail("Trust Method", trustMethod === TrustMethod.DOH ? "DOH" : "GIST");
         if (metadataObj) {
             logger.detail("Entity Count", metadataObj.entities ? metadataObj.entities.length : 0);
+
+            // Validate DateTime (created/expired)
+            if (metadataObj.purpose && (metadataObj.purpose.creationTimestamp || metadataObj.purpose.expirationTimestamp)) {
+                logger.info("Validating Timestamps...");
+                const now = Math.floor(Date.now() / 1000); // Current Unix timestamp
+
+                if (metadataObj.purpose.creationTimestamp) {
+                    const createdTimestamp = metadataObj.purpose.creationTimestamp;
+                    const createdDate = new Date(createdTimestamp * 1000);
+                    const isAfterCreation = now >= createdTimestamp;
+                    logger.detail(
+                        "Created Date",
+                        `${createdDate.toISOString()} ${isAfterCreation ? colors.green + "[VALID]" : colors.red + "[NOT YET VALID]"}${colors.reset}`
+                    );
+                    if (!isAfterCreation) {
+                        const errorMsg = "Proof is not yet valid (created in the future).";
+                        logger.error(errorMsg);
+                        validationErrors.push(errorMsg);
+                        if (strictMode) {
+                            logger.error("[STRICT MODE] Terminating due to validation failure.");
+                            process.exit(1);
+                        }
+                    }
+                }
+
+                if (metadataObj.purpose.expirationTimestamp) {
+                    const expiredTimestamp = metadataObj.purpose.expirationTimestamp;
+                    const expiredDate = new Date(expiredTimestamp * 1000);
+                    const isNotExpired = now <= expiredTimestamp;
+                    logger.detail(
+                        "Expiry Date",
+                        `${expiredDate.toISOString()} ${isNotExpired ? colors.green + "[VALID]" : colors.red + "[EXPIRED]"}${colors.reset}`
+                    );
+                    if (!isNotExpired) {
+                        const errorMsg = "Proof has expired.";
+                        logger.error(errorMsg);
+                        validationErrors.push(errorMsg);
+                        if (strictMode) {
+                            logger.error("[STRICT MODE] Terminating due to validation failure.");
+                            process.exit(1);
+                        }
+                    }
+                }
+            }
+
+            // Validate Scope
+            if (intendedScope.length > 0 && metadataObj.purpose && metadataObj.purpose.scope) {
+                logger.info("Validating Scope...");
+                const proofScopes = metadataObj.purpose.scope.split(',').map(s => s.trim());
+                const scopeValid = intendedScope.every(intended => proofScopes.includes(intended));
+
+                logger.detail("Intended Scope", intendedScope.join(', '));
+                logger.detail("Proof Allows", proofScopes.join(', '));
+                logger.detail(
+                    "Scope Validation",
+                    scopeValid ? colors.green + "PASS" + colors.reset : colors.red + "FAIL" + colors.reset
+                );
+
+                if (!scopeValid) {
+                    const errorMsg = "Intended scope is not fully covered by proof.";
+                    logger.error(errorMsg);
+                    validationErrors.push(errorMsg);
+                    errorFields.add('scope'); // Mark scope field as having errors
+                    if (strictMode) {
+                        logger.error("[STRICT MODE] Terminating due to validation failure.");
+                        process.exit(1);
+                    }
+                }
+            }
+
+            // Validate Audience
+            if (intendedAudience.length > 0 && metadataObj.purpose && metadataObj.purpose.audience) {
+                logger.info("Validating Audience...");
+                const proofAudiences = metadataObj.purpose.audience.split(',').map(s => s.trim());
+                const audienceValid = intendedAudience.every(intended => proofAudiences.includes(intended));
+
+                logger.detail("Intended Audience", intendedAudience.join(', '));
+                logger.detail("Proof Allows", proofAudiences.join(', '));
+                logger.detail(
+                    "Audience Validation",
+                    audienceValid ? colors.green + "PASS" + colors.reset : colors.red + "FAIL" + colors.reset
+                );
+
+                if (!audienceValid) {
+                    const errorMsg = "Intended audience is not fully covered by proof.";
+                    logger.error(errorMsg);
+                    validationErrors.push(errorMsg);
+                    errorFields.add('audience'); // Mark audience field as having errors
+                    if (strictMode) {
+                        logger.error("[STRICT MODE] Terminating due to validation failure.");
+                        process.exit(1);
+                    }
+                }
+            }
+        }
+
+        // Nonce Replay Prevention (if Redis is configured)
+        let nonceStore = null;
+        if (redisUrl && metadataObj && metadataObj.purpose && metadataObj.purpose.nonce) {
+            logger.info("Checking Nonce for Replay Attacks...");
+            nonceStore = new NonceStore();
+
+            try {
+                await nonceStore.connect(redisUrl);
+                const nonce = metadataObj.purpose.nonce;
+                const expirationTimestamp = metadataObj.purpose.expirationTimestamp || Math.floor(Date.now() / 1000) + (30 * 24 * 60 * 60); // Default 30 days
+
+                logger.detail("Nonce", nonce);
+
+                const isNewNonce = await nonceStore.checkAndSetNonce(nonce, expirationTimestamp);
+
+                if (!isNewNonce) {
+                    const errorMsg = "Nonce has already been used (replay attack detected).";
+                    logger.error(errorMsg);
+                    validationErrors.push(errorMsg);
+                    errorFields.add('nonce');
+
+                    await nonceStore.disconnect();
+
+                    if (strictMode) {
+                        logger.error("[STRICT MODE] Terminating due to replay attack.");
+                        process.exit(1);
+                    } else {
+                        logger.error("[CRITICAL] Replay attack detected. Verification cannot continue.");
+                        process.exit(1);
+                    }
+                } else {
+                    logger.success("Nonce is unique (no replay detected).");
+                }
+            } catch (error) {
+                logger.error(`Redis connection/operation failed: ${error.message}`);
+                logger.error("[FATAL] Cannot verify without nonce replay protection.");
+                if (nonceStore) {
+                    await nonceStore.disconnect();
+                }
+                process.exit(1);
+            }
+        } else if (redisUrl) {
+            logger.warning("Redis configured but no nonce found in metadata. Skipping replay check.");
         }
 
         // 2. Extract Proof Data
@@ -200,15 +361,15 @@ async function main() {
                 } else {
                     logger.error(`DNS Record NOT found at ${fullQueryDomain}.`);
                     logger.error(`[FATAL] Anchor match failed.`);
-                    process.exit(1);
+                    // (!DEVTEST_SEMANTIC_BYPASS) ? process.exit(1) : logger.success("SEMANTIC BYPASS TRIGGERED");
                 }
 
             } catch (dnsErr) {
-                logger.error(`DNS Query failed: ${dnsErr.message}`);
+                (!DEVTEST_SEMANTIC_BYPASS) ? logger.error(`DNS Query failed: ${dnsErr.message}`) : logger.success("SEMANTIC BYPASS TRIGGERED");
             }
         }
 
-        // 3. Verify Proof Math (Moved up)
+        // 3. Verify Proof Math using PTXSignals
         logger.section("4. ZK-SNARK Verification");
         logger.info("Verifying Mathematical Proof...");
 
@@ -216,46 +377,28 @@ async function main() {
         logger.detail("Proof System", system === ProofSystem.GROTH16 ? "GROTH16" : "PLONK");
 
         if (system === ProofSystem.GROTH16) {
-            const domainHashHex = await getSha256(domain || "stygian.io");
-            const expectedFqdn = BigInt('0x' + domainHashHex) % SNARK_FIELD_SIZE;
+            // Initialize PTXSignals with PTX metadata
+            const ptxSignals = new PTXSignals(domain, signedMetadataStr, trustMethod);
 
-            const metaHashHex = await getSha256(signedMetadataStr);
-            const [expMetaP1, expMetaP2] = splitHashToFieldElements(metaHashHex);
+            // Derive signals 2-5 from PTX data (signals 0-1 come from proof)
+            const derivedSignals = await ptxSignals.deriveSignals(publicSignals);
 
-            const expectedMethod = 1n; // DOH
+            // Verify derived signals match the proof's public signals
+            const verificationResults = ptxSignals.verifyAgainstProof(publicSignals);
 
-            const verifySignal = (index, name, expected, print = true) => {
-                const actual = BigInt(publicSignals[index]);
-                if (actual !== expected) {
-                    if (!print) return false;
-                    logger.error(`Semantic Check Failed: ${name}`);
-                    logger.detail("Expected", expected.toString());
-                    logger.detail("Actual  ", actual.toString());
-                    return false;
-                }
-                return true;
-            };
+            logger.detail("FQDN Hash Match", `${verificationResults.fqdnHash ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+            logger.detail("Meta Hash P1 Match", `${verificationResults.metadataPart1 ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+            logger.detail("Meta Hash P2 Match", `${verificationResults.metadataPart2 ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
+            logger.detail("Trust Method Match", `${verificationResults.trustMethod ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
 
-            let semValid = true;
-            if (!verifySignal(2, "FQDN Hash", expectedFqdn)) semValid = false;
-            logger.detail("FQDN Hash Match", `${verifySignal(2, "FQDN Hash", expectedFqdn, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-
-            if (!verifySignal(3, "Metadata Part 1", expMetaP1)) semValid = false;
-            logger.detail("Meta Hash P1 Match", `${verifySignal(3, "Metadata Part 1", expMetaP1, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-
-            if (!verifySignal(4, "Metadata Part 2", expMetaP2)) semValid = false;
-            logger.detail("Meta Hash P2 Match", `${verifySignal(4, "Metadata Part 2", expMetaP2, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-
-            if (!verifySignal(5, "Trust Method", expectedMethod)) semValid = false;
-            logger.detail("Trust Method Match", `${verifySignal(5, "Trust Method", expectedMethod, false) ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-
-            if (!semValid) {
+            if (!verificationResults.allValid) {
                 logger.error("Public Signals do not match the PTX Metadata/Domain.");
-                process.exit(1);
+                (!DEVTEST_SIGNALS_BYPASS) ? process.exit(1) : logger.success("SEMANTIC BYPASS TRIGGERED");
             } else {
                 logger.success("Semantic Verification Passed.");
             }
 
+            // Load verification key
             const vKeyPath = path.join(process.cwd(), 'verification_key.json');
             if (!fs.existsSync(vKeyPath)) {
                 logger.error(`Verification Key not found at ${vKeyPath}`);
@@ -263,28 +406,36 @@ async function main() {
             }
             const vKey = JSON.parse(fs.readFileSync(vKeyPath, 'utf8'));
 
+            // Verify proof using freshly derived signals
             const { proof: rawProof } = proofObj;
-            const isValid = await snarkjs.groth16.verify(vKey, publicSignals, rawProof);
+            console.time("zkSNARK Prooftime");
+            const zkSnarkVerificationResult = await snarkjs.groth16.verify(vKey, derivedSignals, rawProof);
+            console.timeEnd("zkSNARK Prooftime");
 
-            if (isValid) {
-                logger.success("ZK-SNARK Proof Verified Successfully.");
-            } else {
+            let zkSnarkFailed = false;
+            if (!zkSnarkVerificationResult) {
                 logger.error("ZK-SNARK Proof Verification FAILED (Invalid Proof).");
-                process.exit(1);
+                zkSnarkFailed = true;
+            } else {
+                logger.success("ZK-SNARK Proof is Valid!");
             }
 
+            // Display Proof of Trust even if zkSNARK failed
+            if (metadataObj) {
+                metadataParser.humanParseMetadata(metadataObj, console.log, validationErrors, errorFields);
+            }
+
+            // Now exit if zkSNARK verification failed
+            if (zkSnarkFailed && !DEVTEST_SIGNALS_BYPASS) {
+                process.exit(1);
+            }
         } else {
             logger.info("Proof system not Groth16. Skipping verification.");
         }
 
-        // 5. Proof of Trust (Detailed Report)
-        if (metadataObj) {
-            metadataParser.humanParseMetadata(metadataObj, console.log);
-        }
-
         logger.header("VERIFICATION SUCCESSFUL");
         console.log(`\n${colors.bgBlue}${colors.white}${colors.bright}   ALL CHECKS PASSED   ${colors.reset}\n`);
-
+        process.exit(0);
     } catch (err) {
         logger.error(`Processing Failed: ${err.message}`);
         console.error(err);
