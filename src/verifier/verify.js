@@ -11,547 +11,364 @@ const PTXSignals = require('./PTXSignals.js');
 const NonceStore = require('./NonceStore.js');
 
 // ============================================================================
-//                              LOGGER MODULE
+//                              LOGGER
 // ============================================================================
 
 const colors = {
-    reset: "\x1b[0m",
-    bright: "\x1b[1m",
-    dim: "\x1b[2m",
-    red: "\x1b[31m",
-    green: "\x1b[32m",
-    yellow: "\x1b[33m",
-    blue: "\x1b[34m",
-    magenta: "\x1b[35m",
-    cyan: "\x1b[36m",
-    white: "\x1b[37m",
-    bgBlue: "\x1b[44m"
+    reset: "\x1b[0m", bright: "\x1b[1m", dim: "\x1b[2m",
+    red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m",
+    blue: "\x1b[34m", magenta: "\x1b[35m", cyan: "\x1b[36m",
+    white: "\x1b[37m", bgBlue: "\x1b[44m"
 };
 
 const logger = {
-    header: (msg) => {
-        const border = "=".repeat(64);
-        const text = msg.toUpperCase();
-        const padding = Math.max(0, Math.floor((64 - text.length) / 2));
-        console.log(`\n${colors.cyan}${colors.bright}${border}${colors.reset}`);
-        console.log(`${colors.cyan}${colors.bright}${" ".repeat(padding)}${text}${colors.reset}`);
-        console.log(`${colors.cyan}${colors.bright}${border}${colors.reset}\n`);
-    },
-    section: (msg) => {
-        const text = ` ${msg.toUpperCase()} `;
-        const side = Math.max(0, Math.floor((64 - text.length) / 2));
-        const left = "=".repeat(side);
-        const right = "=".repeat(64 - side - text.length);
-        console.log(`\n${colors.blue}${colors.bright}${left}${text}${right}${colors.reset}\n`);
-    },
+    header: (msg) => console.log(`\n${colors.cyan}${"=".repeat(64)}\n${" ".repeat(Math.floor((64 - msg.length) / 2))}${msg.toUpperCase()}\n${"=".repeat(64)}${colors.reset}\n`),
+    section: (msg) => console.log(`\n${colors.blue}${"=".repeat(Math.floor((64 - msg.length - 2) / 2))} ${msg.toUpperCase()} ${"=".repeat(Math.ceil((64 - msg.length - 2) / 2))}${colors.reset}\n`),
     info: (msg) => console.log(`${colors.blue}ℹ${colors.reset}  ${msg}`),
     error: (msg) => console.log(`${colors.red}✖  [ERROR] ${msg}${colors.reset}`),
     success: (msg) => console.log(`${colors.green}✔  ${msg}${colors.reset}`),
     warning: (msg) => console.log(`${colors.yellow}⚠  ${msg}${colors.reset}`),
-    detail: (key, val) => console.log(`   ${colors.dim}•${colors.reset} ${colors.white}${key}:${colors.reset} ${colors.bright}${val}${colors.reset}`),
-    raw: (msg) => console.log(msg)
+    detail: (key, val) => console.log(`   ${colors.dim}•${colors.reset} ${key}: ${colors.bright}${val}${colors.reset}`)
 };
 
 // ============================================================================
-//                            PTX VERIFIER CLASS
+//                           PTX VERIFIER
 // ============================================================================
 
 class PTXVerifier {
     constructor(options = {}) {
-        this.options = {
-            strictMode: options.strictMode || false,
-            intendedScope: options.intendedScope || [],
-            intendedAudience: options.intendedAudience || [],
-            redisUrl: options.redisUrl || null,
-            verificationKeyPath: options.verificationKeyPath || path.join(process.cwd(), 'verification_key.json'),
-            devBypassSemantic: options.devBypassSemantic || false,
-            devBypassSignals: options.devBypassSignals || false
-        };
-
-        // State
-        this.ptx = null;
-        this.metadata = null;
-        this.proof = null;
-        this.publicSignals = null;
-        this.validationErrors = [];
+        this.options = options;
+        this.verbose = options.verbose || false;
+        this.errors = [];
         this.errorFields = new Set();
-        this.nonceStore = null;
     }
 
-    // ========================================================================
-    //                           UTILITY METHODS
-    // ========================================================================
+    // Verbose logging helper
+    log(msg) { if (this.verbose) logger.info(msg); }
+    logDetail(key, val) { if (this.verbose) logger.detail(key, val); }
 
-    async getSha256(str) {
-        const hash = nodeCrypto.createHash('sha256');
-        hash.update(str);
-        return hash.digest('hex');
+    // Single responsibility: Hash computation
+    sha256(str) {
+        return nodeCrypto.createHash('sha256').update(str).digest('hex');
     }
 
-    encodeToBase27(hexString) {
+    // Single responsibility: Base27 encoding
+    base27(hex) {
         const ALPHABET = "abcdefghijklmnopqrstuvwxyz-";
-        const BASE = BigInt(ALPHABET.length);
-        let largeInteger = BigInt('0x' + hexString);
-        if (largeInteger === 0n) return ALPHABET[0];
-        let resultChars = [];
-        while (largeInteger > 0n) {
-            const remainder = Number(largeInteger % BASE);
-            resultChars.push(ALPHABET[remainder]);
-            largeInteger = largeInteger / BASE;
-        }
-        return resultChars.reverse().join('');
+        let n = BigInt('0x' + hex), result = [];
+        while (n > 0n) { result.push(ALPHABET[Number(n % 27n)]); n /= 27n; }
+        return result.reverse().join('');
     }
 
-    handleError(msg, fatal = false) {
-        const errorMsg = msg;
-        logger.error(errorMsg);
-        this.validationErrors.push(errorMsg);
+    // Single responsibility: Load PTX file
+    async loadPTX(filePath) {
+        const absPath = path.resolve(filePath);
+        if (!fs.existsSync(absPath)) return { error: "File not found" };
 
-        if (fatal || this.options.strictMode) {
-            logger.error("[FATAL] Terminating due to verification failure.");
-            process.exit(1);
-        }
+        const payload = parsePtxFileBuffer(fs.readFileSync(absPath));
+        return { ptx: PtxFile.deserializeBinary(payload), path: absPath };
     }
 
-    // ========================================================================
-    //                          PARSING METHODS
-    // ========================================================================
-
-    async loadFile(filePath) {
-        const absolutePath = path.resolve(filePath);
-        logger.header("PTX Verification Tool");
-        logger.info(`Reading file: ${colors.magenta}${absolutePath}${colors.reset}`);
-
-        if (!fs.existsSync(absolutePath)) {
-            logger.error("File not found.");
-            process.exit(1);
-        }
-
-        const fileBuffer = fs.readFileSync(absolutePath);
-        const protoPayload = parsePtxFileBuffer(fileBuffer);
-        this.ptx = PtxFile.deserializeBinary(protoPayload);
-
-        return this.ptx;
-    }
-
-    async parseHeader() {
-        logger.section("1. PTX Header");
-        logger.success("Magic Header Validated.");
-        logger.info("Parsing Protobuf Content...");
-
-        const trustMethod = this.ptx.getTrustMethod();
-        const signedMetadataStr = this.ptx.getSignedMetadata();
-
+    // Single responsibility: Parse metadata
+    parseMetadata(ptx) {
         try {
-            this.metadata = JSON.parse(signedMetadataStr);
-        } catch (e) {
-            this.handleError("Signed Metadata is not valid JSON.", true);
-        }
-
-        logger.detail("Trust Method", trustMethod === TrustMethod.DOH ? "DOH" : "GIST");
-        if (this.metadata) {
-            logger.detail("Entity Count", this.metadata.entities ? this.metadata.entities.length : 0);
-        }
-
-        return { trustMethod, signedMetadataStr };
+            return { metadata: JSON.parse(ptx.getSignedMetadata()), raw: ptx.getSignedMetadata() };
+        } catch { return { error: "Invalid JSON metadata" }; }
     }
 
-    // ========================================================================
-    //                        VALIDATION METHODS
-    // ========================================================================
-
-    async validateTimestamps() {
-        if (!this.metadata?.purpose?.creationTimestamp && !this.metadata?.purpose?.expirationTimestamp) {
-            return;
-        }
-
-        logger.info("Validating Timestamps...");
+    // Single responsibility: Validate timestamps
+    validateTimestamps(metadata) {
         const now = Math.floor(Date.now() / 1000);
+        const purpose = metadata?.purpose;
+        if (!purpose) return { valid: true };
 
-        if (this.metadata.purpose.creationTimestamp) {
-            const createdTimestamp = this.metadata.purpose.creationTimestamp;
-            const createdDate = new Date(createdTimestamp * 1000);
-            const isAfterCreation = now >= createdTimestamp;
-
-            logger.detail(
-                "Created Date",
-                `${createdDate.toISOString()} ${isAfterCreation ? colors.green + "[VALID]" : colors.red + "[NOT YET VALID]"}${colors.reset}`
-            );
-
-            if (!isAfterCreation) {
-                this.handleError("Proof is not yet valid (created in the future).");
-            }
+        const errors = [];
+        if (purpose.creationTimestamp) {
+            const date = new Date(purpose.creationTimestamp * 1000);
+            this.logDetail("Created", `${date.toISOString()} ${now >= purpose.creationTimestamp ? colors.green + "[VALID]" : colors.red + "[NOT YET VALID]"}${colors.reset}`);
+            if (now < purpose.creationTimestamp) errors.push("Proof not yet valid (future creation date)");
         }
-
-        if (this.metadata.purpose.expirationTimestamp) {
-            const expiredTimestamp = this.metadata.purpose.expirationTimestamp;
-            const expiredDate = new Date(expiredTimestamp * 1000);
-            const isNotExpired = now <= expiredTimestamp;
-
-            logger.detail(
-                "Expiry Date",
-                `${expiredDate.toISOString()} ${isNotExpired ? colors.green + "[VALID]" : colors.red + "[EXPIRED]"}${colors.reset}`
-            );
-
-            if (!isNotExpired) {
-                this.handleError("Proof has expired.");
-            }
+        if (purpose.expirationTimestamp) {
+            const date = new Date(purpose.expirationTimestamp * 1000);
+            this.logDetail("Expires", `${date.toISOString()} ${now <= purpose.expirationTimestamp ? colors.green + "[VALID]" : colors.red + "[EXPIRED]"}${colors.reset}`);
+            if (now > purpose.expirationTimestamp) errors.push("Proof has expired");
         }
+        return { valid: errors.length === 0, errors };
     }
 
-    async validateScope() {
-        if (this.options.intendedScope.length === 0 || !this.metadata?.purpose?.scope) {
-            return;
-        }
-
-        logger.info("Validating Scope...");
-        const proofScopes = this.metadata.purpose.scope.split(',').map(s => s.trim());
-        const scopeValid = this.options.intendedScope.every(intended => proofScopes.includes(intended));
-
-        logger.detail("Intended Scope", this.options.intendedScope.join(', '));
-        logger.detail("Proof Allows", proofScopes.join(', '));
-        logger.detail(
-            "Scope Validation",
-            scopeValid ? colors.green + "PASS" + colors.reset : colors.red + "FAIL" + colors.reset
-        );
-
-        if (!scopeValid) {
-            this.errorFields.add('scope');
-            this.handleError("Intended scope is not fully covered by proof.");
-        }
+    // Single responsibility: Validate scope
+    validateScope(metadata, intended) {
+        if (!intended?.length || !metadata?.purpose?.scope) return { valid: true };
+        const allowed = metadata.purpose.scope.split(',').map(s => s.trim());
+        const valid = intended.every(s => allowed.includes(s));
+        this.logDetail("Intended Scope", intended.join(', '));
+        this.logDetail("Proof Allows", allowed.join(', '));
+        return { valid, allowed, intended };
     }
 
-    async validateAudience() {
-        if (this.options.intendedAudience.length === 0 || !this.metadata?.purpose?.audience) {
-            return;
-        }
+    // Single responsibility: Wildcard FQDN matching
+    // *.harvard.edu matches: harvard.edu, hms.harvard.edu
+    // *.harvard.edu does NOT match: hmx.hms.harvard.edu (too deep)
+    matchWildcard(pattern, value) {
+        if (pattern === value) return true;
 
-        logger.info("Validating Audience...");
-        const proofAudiences = this.metadata.purpose.audience.split(',').map(s => s.trim());
-        const audienceValid = this.options.intendedAudience.every(intended => proofAudiences.includes(intended));
+        if (pattern.startsWith('*.')) {
+            const baseDomain = pattern.slice(2); // Remove "*."
 
-        logger.detail("Intended Audience", this.options.intendedAudience.join(', '));
-        logger.detail("Proof Allows", proofAudiences.join(', '));
-        logger.detail(
-            "Audience Validation",
-            audienceValid ? colors.green + "PASS" + colors.reset : colors.red + "FAIL" + colors.reset
-        );
+            // Exact base domain match (*.harvard.edu matches harvard.edu)
+            if (value === baseDomain) return true;
 
-        if (!audienceValid) {
-            this.errorFields.add('audience');
-            this.handleError("Intended audience is not fully covered by proof.");
-        }
-    }
+            // One-level subdomain match (*.harvard.edu matches hms.harvard.edu)
+            // Count dots: pattern has N dots, value should have exactly N dots (one subdomain)
+            const patternDots = (baseDomain.match(/\./g) || []).length;
+            const valueDots = (value.match(/\./g) || []).length;
 
-    async validateNonce() {
-        if (!this.options.redisUrl || !this.metadata?.purpose?.nonce) {
-            if (this.options.redisUrl) {
-                logger.warning("Redis configured but no nonce found in metadata. Skipping replay check.");
-            }
-            return;
-        }
-
-        logger.info("Checking Nonce for Replay Attacks...");
-        this.nonceStore = new NonceStore();
-
-        try {
-            await this.nonceStore.connect(this.options.redisUrl);
-            const nonce = this.metadata.purpose.nonce;
-            const expirationTimestamp = this.metadata.purpose.expirationTimestamp ||
-                Math.floor(Date.now() / 1000) + (30 * 24 * 60 * 60);
-
-            logger.detail("Nonce", nonce);
-
-            const isNewNonce = await this.nonceStore.checkAndSetNonce(nonce, expirationTimestamp);
-
-            if (!isNewNonce) {
-                this.errorFields.add('nonce');
-                await this.nonceStore.disconnect();
-                logger.error("Nonce has already been used (replay attack detected).");
-                logger.error("[CRITICAL] Replay attack detected. Verification cannot continue.");
-                process.exit(1);
-            } else {
-                logger.success("Nonce is unique (no replay detected).");
-            }
-        } catch (error) {
-            logger.error(`Redis connection/operation failed: ${error.message}`);
-            logger.error("[FATAL] Cannot verify without nonce replay protection.");
-            if (this.nonceStore) {
-                await this.nonceStore.disconnect();
-            }
-            process.exit(1);
-        }
-    }
-
-    // ========================================================================
-    //                      PROOF EXTRACTION METHODS
-    // ========================================================================
-
-    async extractProof() {
-        logger.section("2. Proof Extraction");
-        logger.info("Extracting ZK Proof Data...");
-
-        if (!this.ptx.hasProof()) {
-            this.handleError("No ZK Proof found in PTX file.", true);
-        }
-
-        this.proof = this.ptx.getProof();
-        const proofData = this.proof.getProofData();
-        logger.success("Proof structure is valid. Extraction successful. Beginning validation...");
-
-        try {
-            const dec = new TextDecoder().decode(proofData);
-            const proofObj = JSON.parse(dec);
-            this.publicSignals = proofObj.publicSignals;
-            this.proofJson = proofObj.proof;
-
-            if (!this.publicSignals || this.publicSignals.length < 6) {
-                this.handleError("Public Signals missing or incomplete.", true);
-            }
-        } catch (e) {
-            this.handleError("Could not parse Proof Data JSON.", true);
-        }
-
-        return { proof: this.proof, publicSignals: this.publicSignals };
-    }
-
-    // ========================================================================
-    //                     ANCHOR VERIFICATION METHODS
-    // ========================================================================
-
-    async verifyDNSAnchor(domain, signedMetadataStr) {
-        logger.section("3. Anchor Verification (DNS)");
-        logger.info("Checking DNS Records...");
-
-        const anchor = this.ptx.getDohDetails();
-        if (!anchor) {
-            this.handleError("No DNS Anchor details found.");
-            return false;
-        }
-
-        domain = domain || anchor.getDomainName();
-        const commitmentStr = this.publicSignals[1];
-        const commitmentBigInt = BigInt(commitmentStr);
-        const commitmentBytes = utils.leInt2Buff(commitmentBigInt, 32);
-        const hashCommitment = nodeCrypto.createHash('sha256').update(commitmentBytes).digest('hex');
-        const encodedHostname = 'x' + this.encodeToBase27(hashCommitment) + 'x';
-        const fullQueryDomain = `${encodedHostname}.${domain}`;
-
-        logger.detail("Anchor Domain", domain);
-        logger.detail("Derived Hostname", encodedHostname);
-        logger.detail("Full Query Domain", fullQueryDomain);
-
-        const hashHex = await this.getSha256(signedMetadataStr);
-        logger.detail("Expected TXT Value", hashHex);
-
-        const resolver = new doh.DohResolver('https://cloudflare-dns.com/dns-query');
-
-        try {
-            const response = await resolver.query(fullQueryDomain, 'TXT');
-            let found = false;
-
-            if (response.answers) {
-                for (const ans of response.answers) {
-                    if (ans.type === 'TXT') {
-                        const data = Array.isArray(ans.data)
-                            ? ans.data.map(d => typeof d === 'string' ? d : new TextDecoder().decode(d)).join('')
-                            : (typeof ans.data === 'string' ? ans.data : new TextDecoder().decode(ans.data));
-
-                        if (data.includes(hashHex)) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (found) {
-                logger.success("DNS Record Found! Metadata Hash anchored on-chain/DNS.");
+            // Value should have exactly one more dot than base domain (single subdomain level)
+            if (valueDots === patternDots + 1 && value.endsWith('.' + baseDomain)) {
                 return true;
-            } else {
-                logger.error(`DNS Record NOT found at ${fullQueryDomain}.`);
-                logger.error("[FATAL] Anchor match failed.");
-                return false;
             }
-        } catch (dnsErr) {
-            if (!this.options.devBypassSemantic) {
-                logger.error(`DNS Query failed: ${dnsErr.message}`);
-            } else {
-                logger.success("SEMANTIC BYPASS TRIGGERED");
-            }
+
             return false;
         }
+
+        return false;
     }
 
-    // ========================================================================
-    //                     ZK-SNARK VERIFICATION METHODS
-    // ========================================================================
+    // Single responsibility: Validate audience with wildcard support
+    validateAudience(metadata, intended) {
+        if (!intended?.length || !metadata?.purpose?.audience) return { valid: true };
+        const allowed = metadata.purpose.audience.split(',').map(s => s.trim());
 
-    async verifyZKProof(domain, signedMetadataStr, trustMethod) {
-        logger.section("4. ZK-SNARK Verification");
-        logger.info("Verifying Mathematical Proof...");
+        // Each intended audience must match at least one allowed pattern
+        const valid = intended.every(intendedDomain =>
+            allowed.some(pattern => this.matchWildcard(pattern, intendedDomain))
+        );
 
-        const system = this.proof.getProofSystem();
-        logger.detail("Proof System", system === ProofSystem.GROTH16 ? "GROTH16" : "PLONK");
-
-        if (system !== ProofSystem.GROTH16) {
-            logger.info("Proof system not Groth16. Skipping verification.");
-            return true;
-        }
-
-        // Initialize PTXSignals
-        const ptxSignals = new PTXSignals(domain, signedMetadataStr, trustMethod);
-        const derivedSignals = await ptxSignals.deriveSignals(this.publicSignals);
-        const verificationResults = ptxSignals.verifyAgainstProof(this.publicSignals);
-
-        logger.detail("FQDN Hash Match", `${verificationResults.fqdnHash ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-        logger.detail("Meta Hash P1 Match", `${verificationResults.metadataPart1 ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-        logger.detail("Meta Hash P2 Match", `${verificationResults.metadataPart2 ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-        logger.detail("Trust Method Match", `${verificationResults.trustMethod ? colors.green + "PASS" : colors.red + "FAIL"}${colors.reset}`);
-
-        if (!verificationResults.allValid) {
-            logger.error("Public Signals do not match the PTX Metadata/Domain.");
-            if (!this.options.devBypassSignals) {
-                process.exit(1);
-            } else {
-                logger.success("SEMANTIC BYPASS TRIGGERED");
-            }
-        } else {
-            logger.success("Semantic Verification Passed.");
-        }
-
-        // Load verification key
-        if (!fs.existsSync(this.options.verificationKeyPath)) {
-            logger.error(`Verification Key not found at ${this.options.verificationKeyPath}`);
-            process.exit(1);
-        }
-        const vKey = JSON.parse(fs.readFileSync(this.options.verificationKeyPath, 'utf8'));
-
-        // Verify proof
-        console.time("zkSNARK Prooftime");
-        const isValid = await snarkjs.groth16.verify(vKey, derivedSignals, this.proofJson);
-        console.timeEnd("zkSNARK Prooftime");
-
-        return isValid;
+        return { valid, allowed, intended };
     }
 
-    // ========================================================================
-    //                        MAIN VERIFICATION FLOW
-    // ========================================================================
+    // Single responsibility: Check nonce replay
+    async checkNonce(metadata, redisUrl) {
+        if (!redisUrl || !metadata?.purpose?.nonce) return { valid: true, skipped: !redisUrl };
 
-    async verify(filePath) {
+        const store = new NonceStore();
         try {
-            // 1. Load and parse PTX file
-            await this.loadFile(filePath);
-            const { trustMethod, signedMetadataStr } = await this.parseHeader();
-
-            // 2. Validate metadata
-            await this.validateTimestamps();
-            await this.validateScope();
-            await this.validateAudience();
-            await this.validateNonce();
-
-            // 3. Extract proof data
-            await this.extractProof();
-
-            // 4. Verify DNS anchor
-            const anchor = this.ptx.getDohDetails();
-            const domain = anchor ? anchor.getDomainName() : "";
-            await this.verifyDNSAnchor(domain, signedMetadataStr);
-
-            // 5. Verify ZK-SNARK proof
-            const zkValid = await this.verifyZKProof(domain, signedMetadataStr, trustMethod);
-
-            if (zkValid) {
-                logger.success("ZK-SNARK Proof is Valid!");
-            } else {
-                logger.error("ZK-SNARK Proof Verification FAILED (Invalid Proof).");
-            }
-
-            // 6. Display Proof of Trust report
-            if (this.metadata) {
-                metadataParser.humanParseMetadata(this.metadata, console.log, this.validationErrors, this.errorFields);
-            }
-
-            // Handle zkSNARK failure
-            if (!zkValid && !this.options.devBypassSignals) {
-                process.exit(1);
-            }
-
-            // Success
-            logger.header("VERIFICATION SUCCESSFUL");
-            console.log(`\n${colors.bgBlue}${colors.white}${colors.bright}   ALL CHECKS PASSED   ${colors.reset}\n`);
-
-            // Cleanup
-            if (this.nonceStore) {
-                await this.nonceStore.disconnect();
-            }
-
-            return true;
-        } catch (err) {
-            logger.error(`Processing Failed: ${err.message}`);
-            console.error(err);
-            process.exit(1);
+            await store.connect(redisUrl);
+            const expiry = metadata.purpose.expirationTimestamp || Math.floor(Date.now() / 1000) + 2592000;
+            const isNew = await store.checkAndSetNonce(metadata.purpose.nonce, expiry);
+            await store.disconnect();
+            return { valid: isNew, nonce: metadata.purpose.nonce, replay: !isNew };
+        } catch (e) {
+            await store.disconnect().catch(() => { });
+            return { valid: false, error: e.message };
         }
+    }
+
+    // Single responsibility: Verify DNS anchor
+    async verifyDNS(ptx, publicSignals, metadataRaw) {
+        const anchor = ptx.getDohDetails();
+        if (!anchor) return { valid: false, error: "No DNS anchor" };
+
+        const domain = anchor.getDomainName();
+        const commitment = BigInt(publicSignals[1]);
+        const hash = this.sha256(utils.leInt2Buff(commitment, 32));
+        const hostname = `x${this.base27(hash)}x.${domain}`;
+        const expected = this.sha256(metadataRaw);
+
+        this.logDetail("Anchor Domain", domain);
+        this.logDetail("Query Hostname", hostname);
+        this.logDetail("Expected TXT", expected);
+
+        try {
+            const resolver = new doh.DohResolver('https://cloudflare-dns.com/dns-query');
+            const response = await resolver.query(hostname, 'TXT');
+            const found = response.answers?.some(a =>
+                a.type === 'TXT' && String(a.data).includes(expected)
+            );
+            return { valid: found, domain, hostname, expected };
+        } catch (e) {
+            return { valid: false, error: e.message };
+        }
+    }
+
+    // Single responsibility: Verify ZK proof
+    async verifyProof(ptx, metadata, metadataRaw) {
+        const proof = ptx.getProof();
+        if (!proof || proof.getProofSystem() !== ProofSystem.GROTH16) {
+            return { valid: true, skipped: true };
+        }
+
+        const proofData = JSON.parse(new TextDecoder().decode(proof.getProofData()));
+        const { publicSignals } = proofData;
+
+        const domain = ptx.getDohDetails()?.getDomainName() || "";
+        const signals = new PTXSignals(domain, metadataRaw, ptx.getTrustMethod());
+        const derived = await signals.deriveSignals(publicSignals);
+        const semantic = signals.verifyAgainstProof(publicSignals);
+
+        this.logDetail("Proof System", "GROTH16");
+        this.logDetail("FQDN Hash", semantic.fqdnHash ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+        this.logDetail("Meta Hash P1", semantic.metadataPart1 ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+        this.logDetail("Meta Hash P2", semantic.metadataPart2 ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+        this.logDetail("Trust Method", semantic.trustMethod ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+
+        if (!semantic.allValid) return { valid: false, semantic: false };
+
+        const vKeyPath = path.join(process.cwd(), 'verification_key.json');
+        if (!fs.existsSync(vKeyPath)) return { valid: false, error: "No verification key" };
+
+        const vKey = JSON.parse(fs.readFileSync(vKeyPath, 'utf8'));
+
+        const startTime = performance.now();
+        const valid = await snarkjs.groth16.verify(vKey, derived, proofData.proof);
+        const proofTime = performance.now() - startTime;
+
+        this.logDetail("Proof Time", `${proofTime.toFixed(2)}ms`);
+
+        return { valid, semantic: semantic.allValid, publicSignals, proofTime };
+    }
+
+    // Main verification flow
+    async verify(filePath) {
+        logger.header("PTX Verification Tool");
+        logger.info(`Reading: ${filePath}`);
+
+        // 1. Load file
+        const { ptx, error: loadError } = await this.loadPTX(filePath);
+        if (loadError) { logger.error(loadError); return { success: false, error: loadError }; }
+
+        // 2. Parse metadata
+        logger.section("1. PTX Header");
+        const { metadata, raw, error: parseError } = this.parseMetadata(ptx);
+        if (parseError) { logger.error(parseError); return { success: false, error: parseError }; }
+
+        logger.success("Header validated");
+        logger.detail("Trust Method", ptx.getTrustMethod() === TrustMethod.DOH ? "DOH" : "GIST");
+
+        // 3. Validate timestamps
+        const timestamps = this.validateTimestamps(metadata);
+        if (!timestamps.valid) {
+            timestamps.errors.forEach(e => { logger.error(e); this.errors.push(e); });
+            if (this.options.strictMode) return { success: false, errors: this.errors };
+        }
+
+        // 4. Validate scope
+        if (this.options.intendedScope?.length) {
+            const scope = this.validateScope(metadata, this.options.intendedScope);
+            logger.detail("Scope", scope.valid ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+            if (!scope.valid) { this.errors.push("Scope mismatch"); this.errorFields.add('scope'); }
+        }
+
+        // 5. Validate audience
+        if (this.options.intendedAudience?.length) {
+            const audience = this.validateAudience(metadata, this.options.intendedAudience);
+            logger.detail("Audience", audience.valid ? `${colors.green}PASS${colors.reset}` : `${colors.red}FAIL${colors.reset}`);
+            if (!audience.valid) { this.errors.push("Audience mismatch"); this.errorFields.add('audience'); }
+        }
+
+        // 6. Check nonce
+        if (this.options.redisUrl) {
+            logger.section("Nonce Check");
+            const nonce = await this.checkNonce(metadata, this.options.redisUrl);
+            if (nonce.error) { logger.error(nonce.error); return { success: false, error: nonce.error }; }
+            if (nonce.replay) { logger.error("Replay attack detected"); return { success: false, error: "Replay" }; }
+            if (!nonce.skipped) logger.success("Nonce valid");
+        }
+
+        // 7. Extract proof
+        logger.section("2. Proof Extraction");
+        if (!ptx.hasProof()) { logger.error("No proof"); return { success: false, error: "No proof" }; }
+        const proofData = JSON.parse(new TextDecoder().decode(ptx.getProof().getProofData()));
+        logger.success("Proof extracted");
+
+        // 8. Verify DNS
+        logger.section("3. DNS Anchor");
+        const dns = await this.verifyDNS(ptx, proofData.publicSignals, raw);
+        if (dns.valid) logger.success("DNS anchor verified");
+        else logger.error(dns.error || "DNS verification failed");
+
+        // 9. Verify ZK proof
+        logger.section("4. ZK-SNARK");
+        const zk = await this.verifyProof(ptx, metadata, raw);
+        if (zk.skipped) logger.info("Skipped (not Groth16)");
+        else if (zk.valid) logger.success("Proof valid");
+        else { logger.error("Proof invalid"); return { success: false, error: "Invalid proof" }; }
+
+        // 10. Display report
+        metadataParser.humanParseMetadata(metadata, console.log, this.errors, this.errorFields);
+
+        const success = dns.valid && (zk.valid || zk.skipped) && this.errors.length === 0;
+        if (success) {
+            logger.header("Verification Successful");
+            console.log(`\n${colors.bgBlue}${colors.white}   ALL CHECKS PASSED   ${colors.reset}\n`);
+        }
+
+        return { success, errors: this.errors, dns, zk };
     }
 }
 
 // ============================================================================
-//                             CLI ENTRY POINT
+//                              CLI
 // ============================================================================
 
 function parseArgs() {
     const args = process.argv.slice(2);
-    const options = {
-        filePath: null,
-        intendedScope: [],
-        intendedAudience: [],
-        strictMode: false,
-        redisUrl: null
-    };
+    const opts = { filePath: null, intendedScope: [], intendedAudience: [], strictMode: false, redisUrl: null, verbose: false, timeDev: false, timeSkipDev: false };
 
     for (let i = 0; i < args.length; i++) {
-        if (args[i] === '--intended-scope' && args[i + 1]) {
-            options.intendedScope = args[i + 1].split(',').map(s => s.trim()).filter(Boolean);
-            i++;
-        } else if (args[i] === '--intended-audience' && args[i + 1]) {
-            options.intendedAudience = args[i + 1].split(',').map(s => s.trim()).filter(Boolean);
-            i++;
-        } else if (args[i] === '--strict') {
-            options.strictMode = true;
-        } else if (args[i] === '--redis-url' && args[i + 1]) {
-            options.redisUrl = args[i + 1];
-            i++;
-        } else if (!options.filePath && !args[i].startsWith('--')) {
-            options.filePath = args[i];
-        }
+        if (args[i] === '--intended-scope') opts.intendedScope = args[++i]?.split(',').map(s => s.trim()) || [];
+        else if (args[i] === '--intended-audience') opts.intendedAudience = args[++i]?.split(',').map(s => s.trim()) || [];
+        else if (args[i] === '--strict') opts.strictMode = true;
+        else if (args[i] === '--redis-url') opts.redisUrl = args[++i];
+        else if (args[i] === '-v' || args[i] === '--verbose') opts.verbose = true;
+        else if (args[i] === '--time-dev') opts.timeDev = true;
+        else if (args[i] === '--time-skip-dev') opts.timeSkipDev = true;
+        else if (!args[i].startsWith('-')) opts.filePath = args[i];
     }
-
-    return options;
+    return opts;
 }
 
 async function main() {
-    const options = parseArgs();
-
-    if (!options.filePath) {
-        logger.error("Please provide a path to a .ptx file.");
-        logger.info("Usage: node verify.js <file.ptx> [--intended-scope scope1,scope2] [--intended-audience aud1,aud2] [--strict] [--redis-url redis://localhost:6379]");
+    const opts = parseArgs();
+    if (!opts.filePath) {
+        logger.error("Usage: verify.js <file.ptx> [-v] [--intended-scope x,y] [--intended-audience a,b] [--strict] [--redis-url url] [--time-dev] [--time-skip-dev]");
         process.exit(1);
     }
 
-    const verifier = new PTXVerifier({
-        strictMode: options.strictMode,
-        intendedScope: options.intendedScope,
-        intendedAudience: options.intendedAudience,
-        redisUrl: options.redisUrl
-    });
+    // Time-skip-dev: skip all semantic checks, just measure proof time
+    if (opts.timeSkipDev) {
+        const payload = parsePtxFileBuffer(fs.readFileSync(path.resolve(opts.filePath)));
+        const ptx = PtxFile.deserializeBinary(payload);
+        const proofData = JSON.parse(new TextDecoder().decode(ptx.getProof().getProofData()));
+        const domain = ptx.getDohDetails()?.getDomainName() || "";
+        const signals = new PTXSignals(domain, ptx.getSignedMetadata(), ptx.getTrustMethod());
+        const derived = await signals.deriveSignals(proofData.publicSignals);
+        const vKey = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'verification_key.json'), 'utf8'));
 
-    await verifier.verify(options.filePath);
-    process.exit(0);
+        const start = performance.now();
+        const valid = await snarkjs.groth16.verify(vKey, derived, proofData.proof);
+        const time = performance.now() - start;
+
+        console.log(`${time.toFixed(2)}`);
+        console.log(valid ? '1' : '0');
+        process.exit(valid ? 0 : 1);
+    }
+
+    const verifier = new PTXVerifier(opts);
+    const result = await verifier.verify(opts.filePath);
+
+    // Time-dev: just output time and valid/invalid
+    if (opts.timeDev && result.zk?.proofTime) {
+        console.log(`${result.zk.proofTime.toFixed(2)}`);
+        console.log(result.success ? '1' : '0');
+    }
+
+    process.exit(result.success ? 0 : 1);
 }
 
-// Export for programmatic use
-module.exports = { PTXVerifier, parseArgs };
+module.exports = { PTXVerifier };
 
-// Run CLI
-main();
+// Only run CLI when executed directly
+if (require.main === module) {
+    main();
+}
