@@ -86,11 +86,6 @@ export class PtxVerifier {
                 details.push(`DNS anchor checked: PASS. Found TXT record at ${dnsResult.fullQueryDomain}`);
             } else {
                 details.push(`DNS anchor checked: FAIL. No matching TXT record at ${dnsResult.fullQueryDomain}`);
-                // Proceeding to check math even if DNS fails? usually no, but let's stick to strict verification for the result
-                // verify.js said "Don't exit, proceed to ZK verify", but for a library isValid should likely be false.
-                // However, we can return isValid: false but still run the ZK check for debugging?
-                // For a `verify` function returning a result, it should probably return partial results if needed.
-                // Let's mark it as failed but continue to see if the proof itself is valid.
             }
         } else if (trustMethod === TrustMethod.GIST) {
             // GIST implementation omitted for now (as in verify.js)
